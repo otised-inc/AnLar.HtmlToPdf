@@ -1,4 +1,6 @@
+using AnLar.HtmlToPdf.Security;
 using AnLar.HtmlToPdf.Services;
+using Microsoft.AspNetCore.Authentication;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -12,6 +14,15 @@ builder.Services.AddRequestDecompression();
 // FontProvider should outlive a single request.
 builder.Services.AddSingleton<AccessiblePdfGenerator>();
 
+// API key authentication for the /v2 endpoints. Deliberately no fallback policy: the
+// original endpoints must keep accepting anonymous requests until they are retired.
+builder.Services.AddSingleton<ApiKeyStore>();
+builder.Services.AddSingleton<RestrictedResourceRetrieverFactory>();
+builder.Services
+    .AddAuthentication(ApiKeyAuthenticationHandler.SchemeName)
+    .AddScheme<AuthenticationSchemeOptions, ApiKeyAuthenticationHandler>(ApiKeyAuthenticationHandler.SchemeName, null);
+builder.Services.AddAuthorization();
+
 var app = builder.Build();
 
 // Pre-warm iText (CSS parser, font scan) on a background thread so the first
@@ -19,7 +30,14 @@ var app = builder.Build();
 var generator = app.Services.GetRequiredService<AccessiblePdfGenerator>();
 _ = Task.Run(generator.Warmup);
 
+// Load the API clients now so configuration mistakes show up in the startup log.
+app.Services.GetRequiredService<ApiKeyStore>();
+
+app.UseMiddleware<RequestLoggingMiddleware>();
 app.UseHttpsRedirection();
+// Before decompression, so unauthenticated /v2 requests are rejected without reading the body.
+app.UseAuthentication();
+app.UseAuthorization();
 app.UseRequestDecompression();
 app.MapControllers();
 

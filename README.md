@@ -20,6 +20,7 @@ An ASP.NET Core Web API that converts HTML content into accessible PDF documents
 - **Inline Image Support** — Handles base64-encoded and URL-referenced images with full 508/PDF-UA compliance: images with `alt` text are tagged as Figure elements, empty `alt=""` marks images as decorative (excluded from structure tree), and missing `alt` attributes receive a fallback description
 - **PDF-to-Image Export** — Convert generated PDFs to high-quality PNG images at configurable DPI via the `/pdf/images` endpoint, or stream them page-by-page as NDJSON via `/pdf/images/stream` for large jobs
 - **Compressed Requests** — All endpoints accept `Content-Encoding: gzip` / `br` / `deflate` request bodies
+- **Secure Endpoints** — `/v2` versions of every endpoint require an API key and restrict what request HTML can load (see [Secure endpoints](#secure-endpoints-v2))
 - **Background Warmup** — iText is pre-warmed on a background thread at startup so the first request avoids most of the cold-start cost
 
 ## Prerequisites
@@ -43,6 +44,51 @@ dotnet run --project AnLar.HtmlToPdf
 The API will be available at `https://localhost:50670` (HTTPS) and `http://localhost:50671` (HTTP).
 
 ## Usage
+
+### Secure endpoints (`/v2`)
+
+**New integrations must use these.** The endpoints without `/v2` accept anonymous requests and will be retired once every calling system has moved. Until then both sets run side by side.
+
+| Secure endpoint | Replaces |
+|---|---|
+| `POST /v2/pdf` | `POST /pdf` |
+| `POST /v2/pdf/images` | `POST /pdf/images` |
+| `POST /v2/pdf/images/stream` | `POST /pdf/images/stream` |
+
+Request and response bodies are the same as for the endpoint each one replaces, described below. The differences are:
+
+- **An API key is required** in the `X-Api-Key` header. Without a valid one the response is `401`. Send it only from server-side code, never from a browser.
+- **Images, style sheets and fonts load only from allowed hosts**, over HTTPS. Anything else is left out of the document and logged. Embedded `data:` images always work.
+- **CSS `@import` must use an absolute URL.** A local or relative path returns `400`.
+- **`dpi` must be between 36 and 600**, otherwise the response is `400`.
+
+```bash
+curl -X POST https://localhost:50670/v2/pdf \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $PDF_API_KEY" \
+  -d '{"htmlContent":"<h1>Report</h1>","documentTitle":"Report"}' \
+  -o output.pdf
+```
+
+#### Settings
+
+Set these in the App Service's environment variables. Saving a change restarts the app.
+
+| Setting | Purpose |
+|---|---|
+| `ApiClients__{client}__KeyHashes__{n}` | SHA-256 hash of a key that `{client}` may use. Letters, digits and underscores only in the name, e.g. `example_app` |
+| `ResourceFetching__AllowedHosts__{n}` | A host that `/v2` documents may load from, e.g. `fonts.googleapis.com`. Exact match, no wildcards. None by default |
+| `LegacyEndpoints__Enabled` | Set to `false` to retire the anonymous endpoints, which then return `410`. On by default |
+
+Google Fonts needs two hosts: `fonts.googleapis.com` and `fonts.gstatic.com`.
+
+#### Adding or rotating a key
+
+1. Run `./scripts/New-ApiKey.ps1 -Client example_app`. Use a separate key for each system and environment.
+2. Add the setting it prints to this service. Give the key to the calling system through a secret store; it can't be recovered from the hash.
+3. To rotate, run it again with `-Index 1`, add the second hash, switch the caller over, then remove the first.
+
+The startup log lists the clients that loaded and any setting it had to ignore. Each request logs its route, client, status and duration, never its content.
 
 ### `POST /pdf`
 
@@ -175,7 +221,17 @@ PDF Generator/
     ├── appsettings.json
     ├── appsettings.Development.json
     ├── Controllers/
-    │   └── PdfController.cs              # POST /pdf, /pdf/images, /pdf/images/stream
+    │   ├── PdfControllerBase.cs          # Request handling shared by both sets of endpoints
+    │   ├── PdfController.cs              # Anonymous: POST /pdf, /pdf/images, /pdf/images/stream
+    │   └── SecurePdfController.cs        # API key required: the same routes under /v2
+    ├── Security/
+    │   ├── ApiKeyAuthenticationHandler.cs # Checks the X-Api-Key header
+    │   ├── ApiKeyStore.cs                # Configured clients and their key hashes
+    │   ├── LegacyEndpointAttribute.cs    # Switch that retires the anonymous endpoints
+    │   ├── LocalCssImportCheck.cs        # Rejects CSS @import of local files (/v2)
+    │   ├── RequestLoggingMiddleware.cs   # One log line per request, without content
+    │   ├── RestrictedResourceRetriever.cs # Allowed-host rule for images, CSS and fonts (/v2)
+    │   └── RestrictedWebProxy.cs         # Same rule for downloads iText makes itself (/v2)
     ├── Services/
     │   ├── AccessiblePdfGenerator.cs     # Core PDF generation, tagging, stamping, rasterization
     │   └── FallbackSafeFontProvider.cs   # Deterministic font fallback (never Pinyon unless named)
@@ -200,7 +256,11 @@ AnLar.HtmlToPdf.Tests/
     ├── FooterTests.cs                 # HTML footer rendering & placeholders
     ├── InlineImageTests.cs            # Image sources, alt text, Figure/decorative tagging
     ├── PdfToImageTests.cs             # PDF-to-image export
-    └── RequestDecompressionTests.cs   # gzip request bodies (WebApplicationFactory integration tests)
+    ├── RequestDecompressionTests.cs   # gzip request bodies (WebApplicationFactory integration tests)
+    ├── ResourceRestrictionTests.cs    # What request HTML can load on /v2
+    └── SecureEndpointTests.cs         # API keys, legacy endpoints unchanged, retirement switch
+scripts/
+    └── New-ApiKey.ps1                 # Creates an API key and its hash
 ```
 
 Run the tests with:
