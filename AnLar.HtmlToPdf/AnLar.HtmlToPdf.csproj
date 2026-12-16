@@ -14,6 +14,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="AnLar.HtmlToPdf.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <EmbeddedResource Include="Fonts\*.ttf" />
     <None Update="Fonts\*.ttf" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fonts\LICENSE-*.txt" CopyToOutputDirectory="PreserveNewest" />

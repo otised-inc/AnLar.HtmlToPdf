@@ -1,4 +1,5 @@
 using AnLar.HtmlToPdf.DTOs;
+using AnLar.HtmlToPdf.Security;
 using iText.Html2pdf;
 using iText.Html2pdf.Attach;
 using iText.Html2pdf.Attach.Impl;
@@ -191,8 +192,12 @@ namespace AnLar.HtmlToPdf.Services
             bool showPageNumbers = false,
             string? watermark = null,
             string? footerContent = null,
-            bool accessible = true)
+            bool accessible = true,
+            RestrictedResourceRetriever? resourceRetriever = null)
         {
+            // Covers the connections iText opens without consulting the retriever (CSS @import).
+            using var restriction = resourceRetriever == null ? null : RestrictedWebProxy.Restrict(resourceRetriever);
+
             // Pre-size the buffer from the HTML length (rough heuristic, clamped)
             // so large documents don't churn through repeated doubling copies on
             // the large-object heap.
@@ -243,6 +248,9 @@ namespace AnLar.HtmlToPdf.Services
 
                 var converterProperties = new ConverterProperties();
                 converterProperties.SetFontProvider(fontProvider);
+                // Null keeps iText's default retriever.
+                if (resourceRetriever != null)
+                    converterProperties.SetResourceRetriever(resourceRetriever);
                 // The custom tag-worker factory only wires accessibility roles
                 // (headings, image Figure/alt) — pointless on an untagged document.
                 if (accessible)
@@ -273,6 +281,8 @@ namespace AnLar.HtmlToPdf.Services
             {
                 footerConverterProperties = new ConverterProperties();
                 footerConverterProperties.SetFontProvider(BuildFontProvider());
+                if (resourceRetriever != null)
+                    footerConverterProperties.SetResourceRetriever(resourceRetriever);
             }
 
             // Second pass: stamp page numbers, watermark, and/or footer onto the already-generated PDF.
@@ -312,12 +322,13 @@ namespace AnLar.HtmlToPdf.Services
             string? watermark = null,
             int dpi = 300,
             string? footerContent = null,
-            bool accessible = false)
+            bool accessible = false,
+            RestrictedResourceRetriever? resourceRetriever = null)
         {
             var pdfBytes = GenerateAccessiblePdfFromHtml(
                 htmlContent, documentTitle, documentLanguage, pageOrientation,
                 marginTop, marginRight, marginBottom, marginLeft,
-                showPageNumbers, watermark, footerContent, accessible);
+                showPageNumbers, watermark, footerContent, accessible, resourceRetriever);
 
             var renderOptions = new RenderOptions { Dpi = dpi };
 
@@ -391,12 +402,13 @@ namespace AnLar.HtmlToPdf.Services
             int dpi = 300,
             string? footerContent = null,
             bool accessible = false,
+            RestrictedResourceRetriever? resourceRetriever = null,
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             var pdfBytes = GenerateAccessiblePdfFromHtml(
                 htmlContent, documentTitle, documentLanguage, pageOrientation,
                 marginTop, marginRight, marginBottom, marginLeft,
-                showPageNumbers, watermark, footerContent, accessible);
+                showPageNumbers, watermark, footerContent, accessible, resourceRetriever);
 
             var renderOptions = new RenderOptions { Dpi = dpi };
             int pageCount = Conversion.GetPageCount(pdfBytes);
